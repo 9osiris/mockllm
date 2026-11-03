@@ -3,6 +3,7 @@
 # no external network, no api keys. run with: python3 test_mockllm.py
 
 import json
+import io
 import os
 import random
 import sys
@@ -341,6 +342,47 @@ def test_stream_echo_when_steps_run_out():
                    for e in events[:-1])
     check("mockllm echo" in text, "echo mode streams too")
     check(events[-1] == "[DONE]", "stream ends with [DONE]")
+
+
+def test_unknown_step_keys_warn():
+    fd, path = tempfile.mkstemp(suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"steps": [
+                {"reply": "hi", "replay": "typo"},
+                {"tool_calls": [{"name": "x", "arguments": {}}]},
+            ]}, f)
+        old = sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            steps = mockllm.load_scenario(path)
+        finally:
+            out = sys.stderr.getvalue()
+            sys.stderr = old
+        check(len(steps) == 2, "steps still load")
+        check("unknown key" in out and "replay" in out, "warns: %r" % out)
+    finally:
+        os.unlink(path)
+
+
+def test_known_step_keys_quiet():
+    fd, path = tempfile.mkstemp(suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"steps": [
+                {"reply": "hi"},
+                {"error": {"status": 500}, "latency_ms": 10},
+            ]}, f)
+        old = sys.stderr
+        sys.stderr = io.StringIO()
+        try:
+            mockllm.load_scenario(path)
+        finally:
+            out = sys.stderr.getvalue()
+            sys.stderr = old
+        check(out == "", "no warning for known keys: %r" % out)
+    finally:
+        os.unlink(path)
 
 
 def main():
