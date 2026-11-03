@@ -29,6 +29,10 @@ class MockState:
         self.lock = threading.Lock()
 
 
+# known scenario step keys; anything else is probably a typo
+STEP_KEYS = {"reply", "tool_calls", "latency_ms", "error"}
+
+
 def load_scenario(path):
     # scenario file is a step list, or {"steps": [...]}
     with open(path, encoding="utf-8") as f:
@@ -37,6 +41,13 @@ def load_scenario(path):
         data = data.get("steps", [])
     if not isinstance(data, list):
         raise ValueError("scenario must be a list of steps or an object with a steps list")
+    for i, step in enumerate(data):
+        if isinstance(step, dict):
+            # unknown keys are silently ignored later, so warn here instead
+            unknown = sorted(str(k) for k in step if k not in STEP_KEYS)
+            if unknown:
+                print("mockllm: warning: step %d has unknown key(s): %s"
+                      % (i, ", ".join(unknown)), file=sys.stderr)
     return data
 
 
