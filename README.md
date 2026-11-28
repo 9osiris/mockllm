@@ -62,6 +62,10 @@ Step kinds:
 
 When the steps run out, the server falls back to echo mode.
 
+A step with a key mockllm does not know, like a typoed `replay` instead
+of `reply`, prints a warning to stderr when the scenario loads instead of
+silently falling through to echo mode.
+
 ## streaming
 
 Send `"stream": true` in the request and mockllm answers with
@@ -99,4 +103,4 @@ python3 test_mockllm.py
 
 Spins up the real server on localhost and checks scripted replies,
 tool call sequences, error injection, latency, request recording,
-and seeded determinism.
+streaming, unknown step keys, and seeded determinism.
