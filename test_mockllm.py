@@ -2,9 +2,12 @@
 # tests for mockllm. spins up the real server on 127.0.0.1,
 # no external network, no api keys. run with: python3 test_mockllm.py
 
+import base64
 import json
 import io
+import math
 import os
+import struct
 import random
 import sys
 import tempfile
@@ -227,7 +230,7 @@ def test_unknown_paths_404():
         raise AssertionError("expected 404")
     except urllib.error.HTTPError as e:
         check(e.code == 404, "unknown get 404")
-    status, _ = post(base, chat([]), path="/v1/embeddings")
+    status, _ = post(base, chat([]), path="/v1/completions")
     check(status == 404, "unknown post path 404")
 
 
@@ -383,6 +386,77 @@ def test_known_step_keys_quiet():
         check(out == "", "no warning for known keys: %r" % out)
     finally:
         os.unlink(path)
+
+
+def cosine(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def test_embeddings_shape_and_determinism():
+    base = serve()
+    body = {"model": "mockllm", "input": "the cat sat"}
+    status, data = post(base, body, path="/v1/embeddings")
+    check(status == 200, "embeddings status %r" % status)
+    check(data["object"] == "list", "embeddings object")
+    check(data["model"] == "mockllm", "embeddings model")
+    vec = data["data"][0]["embedding"]
+    check(data["data"][0]["index"] == 0, "embedding index")
+    check(len(vec) == 64, "default dims, got %d" % len(vec))
+    check(abs(math.sqrt(cosine(vec, vec)) - 1.0) < 1e-9,
+          "vector is unit length")
+    check(data["usage"]["prompt_tokens"] == 3, "usage counts words")
+    _, again = post(base, body, path="/v1/embeddings")
+    check(again["data"][0]["embedding"] == vec,
+          "same text gives same vector")
+
+
+def test_embeddings_similarity_and_batch():
+    base = serve()
+    texts = ["the cat sat on the mat", "the cat sat on a rug",
+             "quarterly tax filing deadlines"]
+    status, data = post(base, {"model": "mockllm", "input": texts},
+                        path="/v1/embeddings")
+    check(status == 200, "batch status %r" % status)
+    check([d["index"] for d in data["data"]] == [0, 1, 2],
+          "batch order kept")
+    vecs = [d["embedding"] for d in data["data"]]
+    check(cosine(vecs[0], vecs[1]) > cosine(vecs[0], vecs[2]),
+          "shared words score higher than unrelated text")
+
+
+def test_embeddings_dimensions_and_base64():
+    base = serve()
+    status, data = post(
+        base, {"model": "mockllm", "input": "hi there",
+               "dimensions": 8, "encoding_format": "base64"},
+        path="/v1/embeddings")
+    check(status == 200, "base64 status %r" % status)
+    raw = base64.b64decode(data["data"][0]["embedding"])
+    vec = struct.unpack("<8f", raw)
+    check(len(vec) == 8, "dimensions honored in base64 form")
+    check(abs(math.sqrt(cosine(vec, vec)) - 1.0) < 1e-6,
+          "base64 vector is unit length")
+
+
+def test_embeddings_reject_bad_input():
+    base = serve()
+    for body in ({"input": 42}, {"input": []}, {"input": ["ok", 3]},
+                 {"input": "hi", "dimensions": 0},
+                 {"input": "hi", "dimensions": "lots"},
+                 {"input": "hi", "encoding_format": "hex"}):
+        status, data = post(base, body, path="/v1/embeddings")
+        check(status == 400, "bad input %r gives 400, got %r"
+              % (body, status))
+        check("error" in data, "bad input carries an error body")
+
+
+def test_embeddings_leave_scenario_alone():
+    base = serve([{"reply": "scripted answer"}])
+    post(base, {"model": "mockllm", "input": "embed me"},
+         path="/v1/embeddings")
+    _, data = post(base, chat([{"role": "user", "content": "q"}]))
+    check(data["choices"][0]["message"]["content"] == "scripted answer",
+          "embedding call does not consume a chat step")
 
 
 def main():

@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 # mockllm: scriptable fake openai-compatible chat completions server.
-# stdlib only. serves POST /v1/chat/completions and GET /v1/models
-# on 127.0.0.1. requests with "stream": true get fake sse chunks.
-# see README.md for the scenario format.
+# stdlib only. serves POST /v1/chat/completions, POST /v1/embeddings,
+# and GET /v1/models on 127.0.0.1. requests with "stream": true get
+# fake sse chunks. see README.md for the scenario format.
 
 import argparse
+import base64
+import hashlib
 import json
+import math
 import random
 import re
+import struct
 import sys
 import threading
 import time
@@ -16,6 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 DEFAULT_PORT = 8471
 DEFAULT_MODEL = "mockllm"
+DEFAULT_EMBEDDING_DIMS = 64
 
 
 # mutable scenario state shared across requests
@@ -158,6 +163,58 @@ def decide(state, body, latency_default, model):
     return 200, chat_payload(model, content, calls, finish), latency
 
 
+def embed_text(text, dims):
+    # hashed bag of words, signed buckets, unit length. same text always
+    # gives the same vector, and texts sharing words land near each
+    # other, so cosine ranking in client tests behaves sanely.
+    vec = [0.0] * dims
+    for word in re.findall(r"[a-z0-9]+", text.lower()):
+        digest = hashlib.sha256(word.encode()).digest()
+        bucket = int.from_bytes(digest[:4], "little") % dims
+        vec[bucket] += 1.0 if digest[4] % 2 == 0 else -1.0
+    norm = math.sqrt(sum(v * v for v in vec))
+    if norm:
+        vec = [v / norm for v in vec]
+    return vec
+
+
+def embeddings_payload(model, body):
+    # returns (status, payload) for POST /v1/embeddings
+    texts = body.get("input")
+    if isinstance(texts, str):
+        texts = [texts]
+    if (not isinstance(texts, list) or not texts
+            or not all(isinstance(t, str) for t in texts)):
+        return 400, {"error": {
+            "message": "input must be a string or a list of strings",
+            "type": "invalid_request"}}
+    dims = body.get("dimensions", DEFAULT_EMBEDDING_DIMS)
+    if isinstance(dims, bool) or not isinstance(dims, int) \
+            or not 1 <= dims <= 4096:
+        return 400, {"error": {
+            "message": "dimensions must be an integer from 1 to 4096",
+            "type": "invalid_request"}}
+    encoding = body.get("encoding_format", "float")
+    if encoding not in ("float", "base64"):
+        return 400, {"error": {
+            "message": "encoding_format must be float or base64",
+            "type": "invalid_request"}}
+    data = []
+    for i, text in enumerate(texts):
+        vec = embed_text(text, dims)
+        if encoding == "base64":
+            vec = base64.b64encode(
+                struct.pack("<%df" % dims, *vec)).decode()
+        data.append({"object": "embedding", "index": i, "embedding": vec})
+    tokens = sum(len(re.findall(r"[a-z0-9]+", t.lower())) for t in texts)
+    return 200, {
+        "object": "list",
+        "data": data,
+        "model": model,
+        "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "mockllm"
 
@@ -196,7 +253,8 @@ class Handler(BaseHTTPRequestHandler):
                                            "type": "not_found"}})
 
     def do_POST(self):
-        if self.path.rstrip("/") != "/v1/chat/completions":
+        if self.path.rstrip("/") not in ("/v1/chat/completions",
+                                          "/v1/embeddings"):
             self.send_json(404, {"error": {"message": "not found",
                                            "type": "not_found"}})
             return
@@ -222,6 +280,13 @@ class Handler(BaseHTTPRequestHandler):
                 with open(m.record_path, "a", encoding="utf-8") as f:
                     f.write(json.dumps({"path": self.path, "body": body})
                             + "\n")
+        if self.path.rstrip("/") == "/v1/embeddings":
+            # embeddings never touch the chat scenario steps
+            if m.latency_ms:
+                time.sleep(m.latency_ms / 1000.0)
+            status, payload = embeddings_payload(m.model, body)
+            self.send_json(status, payload)
+            return
         with m.state.lock:
             status, payload, latency = decide(m.state, body, m.latency_ms,
                                              m.model)

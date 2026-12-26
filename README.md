@@ -80,6 +80,26 @@ curl -N http://127.0.0.1:8471/v1/chat/completions \
   -d '{"model":"mockllm","messages":[{"role":"user","content":"hi"}],"stream":true}'
 ```
 
+## embeddings
+
+`POST /v1/embeddings` returns fake vectors in the usual OpenAI shape,
+so retrieval code can be tested without a real embeddings API:
+
+```sh
+curl -s http://127.0.0.1:8471/v1/embeddings \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"mockllm","input":["the cat sat","quarterly taxes"]}'
+```
+
+The vectors are a hashed bag of words, normalized to unit length:
+the same text always gives the same vector, and texts that share
+words score higher under cosine similarity than unrelated texts, so
+ranking logic behaves sanely. `input` takes one string or a list.
+`dimensions` sets the vector size (default 64), and
+`encoding_format: "base64"` returns packed float32 instead of a JSON
+list, same as the real API. Embedding calls never consume chat
+scenario steps.
+
 ## cli
 
 ```sh
@@ -103,4 +123,4 @@ python3 test_mockllm.py
 
 Spins up the real server on localhost and checks scripted replies,
 tool call sequences, error injection, latency, request recording,
-streaming, unknown step keys, and seeded determinism.
+streaming, embeddings, unknown step keys, and seeded determinism.
